@@ -1020,17 +1020,7 @@ import TranslateView from './components/TranslateView.svelte';
 		syncEditorToPreviewScroll(target);
 	}
 
-	function toggleFold(key: string) {
-		const isCurrentlyCollapsed = collapsedHeaders.has(key);
-
-		if (isCurrentlyCollapsed) {
-			const next = new Set(collapsedHeaders);
-			next.delete(key);
-			collapsedHeaders = next;
-		} else {
-			collapsedHeaders = new Set([...collapsedHeaders, key]);
-		}
-
+	function applyFoldState(key: string, collapsed: boolean) {
 		if (!markdownBody) return;
 
 		let h = markdownBody.querySelector(`[id="${CSS.escape(key)}"].foldable-header`) as HTMLElement | null;
@@ -1049,8 +1039,39 @@ import TranslateView from './components/TranslateView.svelte';
 		const wrapper = wrapId ? document.getElementById(wrapId) : null;
 		if (!wrapper) return;
 
-		h.classList.toggle('is-collapsed', !isCurrentlyCollapsed);
-		wrapper.classList.toggle('is-collapsed', !isCurrentlyCollapsed);
+		h.classList.toggle('is-collapsed', collapsed);
+		wrapper.classList.toggle('is-collapsed', collapsed);
+	}
+
+	function toggleFold(key: string) {
+		const isCurrentlyCollapsed = collapsedHeaders.has(key);
+
+		if (isCurrentlyCollapsed) {
+			const next = new Set(collapsedHeaders);
+			next.delete(key);
+			collapsedHeaders = next;
+		} else {
+			collapsedHeaders = new Set([...collapsedHeaders, key]);
+		}
+
+		applyFoldState(key, !isCurrentlyCollapsed);
+	}
+
+	function setAllFolds(collapsed: boolean, keys: string[]) {
+		if (collapsed) {
+			collapsedHeaders = new Set([...collapsedHeaders, ...keys]);
+			for (const key of keys) applyFoldState(key, true);
+			return;
+		}
+
+		collapsedHeaders = new Set();
+		if (!markdownBody) return;
+		const headers = markdownBody.querySelectorAll('.foldable-header') as NodeListOf<HTMLElement>;
+		for (const h of Array.from(headers)) {
+			h.classList.remove('is-collapsed');
+			const wrapId = h.getAttribute('data-fold-target');
+			if (wrapId) document.getElementById(wrapId)?.classList.remove('is-collapsed');
+		}
 	}
 
 	function scrollToAnchor(anchor: string, options: { pushHistory?: boolean } = {}) {
@@ -3031,22 +3052,30 @@ import TranslateView from './components/TranslateView.svelte';
 												editorPane.revealHeader(text);
 											}
 										}}
-										oncontext={(e, item) => {
+										oncontext={(e, item, foldKeys) => {
+											const menuItems: ContextMenuItem[] = [];
+											if (item) {
+												const tab = tabManager.activeTab;
+												const fn = tab?.path ? tab.path.split(/[/\\]/).pop()?.replace(/\.[^.]+$/, '') || '' : '';
+												menuItems.push(
+													{
+														label: t('menu.copyReference', uiLanguage),
+														onClick: () => invoke('clipboard_write_text', { text: fn ? `[[${fn}#${item.text}]]` : `#${item.text}` })
+													},
+													{ separator: true }
+												);
+											}
+											const anyCollapsed = foldKeys.some((key) => collapsedHeaders.has(key));
+											const anyExpanded = foldKeys.some((key) => !collapsedHeaders.has(key));
+											menuItems.push(
+												{ label: t('menu.expandAll', uiLanguage), disabled: !anyCollapsed, onClick: () => setAllFolds(false, foldKeys) },
+												{ label: t('menu.collapseAll', uiLanguage), disabled: !anyExpanded, onClick: () => setAllFolds(true, foldKeys) }
+											);
 											docContextMenu = {
 												show: true,
 												x: e.clientX,
 												y: e.clientY,
-												items: [
-													{ 
-														label: t('menu.copyReference', uiLanguage),
-														onClick: () => {
-															const tab = tabManager.activeTab;
-															const fn = tab?.path ? tab.path.split(/[/\\]/).pop()?.replace(/\.[^.]+$/, '') || '' : '';
-															invoke('clipboard_write_text', { text: fn ? `[[${fn}#${item.text}]]` : `#${item.text}` });
-															docContextMenu.show = false;
-														} 
-													}
-												]
+												items: menuItems
 											};
 										}}
 										onshowTooltip={(e, text, shortcut, align) => {

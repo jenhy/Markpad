@@ -9,7 +9,7 @@
 		collapsedHeaders?: Set<string>;
 		ontoggleFold?: (id: string) => void;
 		oncopyref?: (text: string) => void;
-		oncontext?: (e: MouseEvent, item: TocItem) => void;
+		oncontext?: (e: MouseEvent, item: TocItem | undefined, foldKeys: string[]) => void;
 		onjump?: (id: string, text: string) => void;
 		onshowTooltip?: (e: MouseEvent, text: string, shortcut?: string, align?: 'top' | 'right' | 'left' | 'below') => void;
 		onhideTooltip?: () => void;
@@ -168,6 +168,28 @@
 		}
 	}
 
+	function foldableKeys() {
+		return items
+			.filter((item) => !item.isBlock && item.hasChildren)
+			.map((item) => item.id || item.text || '')
+			.filter((key) => key.length > 0);
+	}
+
+	function handleContextMenu(e: MouseEvent, item?: TocItem) {
+		const keys = foldableKeys();
+		if (oncontext && (item || keys.length > 0)) {
+			e.preventDefault();
+			e.stopPropagation();
+			oncontext(e, item, keys);
+			return;
+		}
+		if (item) {
+			e.preventDefault();
+			e.stopPropagation();
+			oncopyref?.(item.text);
+		}
+	}
+
 	$effect(() => {
 		if (markdownBody) {
 			markdownBody.addEventListener('scroll', handleScroll, { passive: true });
@@ -207,7 +229,7 @@
 	}
 </script>
 
-<div class="toc-container" bind:this={tocContainer}>
+<div class="toc-container" role="navigation" bind:this={tocContainer} oncontextmenu={(e) => handleContextMenu(e)}>
 	<div class="toc-header" class:on-right={settings.tocSide === 'right'}>
 		<button 
 			class="toc-header-btn {settings.pinnedToc ? 'active' : ''}" 
@@ -273,7 +295,7 @@
 								class="toc-link {activeId === item.id ? 'active' : ''}"
 								data-id={item.id}
 								onclick={() => jumpTo(item.id)}
-								oncontextmenu={(e) => { e.preventDefault(); e.stopPropagation(); oncontext ? oncontext(e, item) : oncopyref?.(item.text); }}
+								oncontextmenu={(e) => handleContextMenu(e, item)}
 								use:checkTruncation>
 								{item.text}
 							</button>
