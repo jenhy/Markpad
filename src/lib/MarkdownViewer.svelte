@@ -94,6 +94,8 @@ import TranslateView from './components/TranslateView.svelte';
 		triggerFind: () => void;
 	} | null>(null);
 	let liveMode = $state(false);
+	const staleTabIds = new Set<string>();
+	const pendingFileChangeTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 	let findOpen = $state(false);
 	let findBar = $state<{ reapply: () => void; clearHighlights: () => void } | null>(null);
@@ -391,6 +393,26 @@ import TranslateView from './components/TranslateView.svelte';
 		findOpen = false;
 	});
 
+	$effect(() => {
+		const paths = liveMode
+			? Array.from(new Set(tabManager.tabs.map((tab) => tab.path).filter((path) => path !== '')))
+			: [];
+		invoke('set_watched_files', { paths }).catch(console.error);
+	});
+
+	$effect(() => {
+		const activeId = tabManager.activeTabId;
+		if (!activeId || !staleTabIds.has(activeId)) return;
+		staleTabIds.delete(activeId);
+		untrack(() => {
+			if (!liveMode) return;
+			const tab = tabManager.tabs.find((t) => t.id === activeId);
+			if (tab && tab.path && !tab.isDirty) {
+				loadMarkdown(tab.path, { preserveEditState: true, skipTabManagement: true });
+			}
+		});
+	});
+
 	function processHighlights(root: Element) {
 		const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
 			acceptNode(node) {
@@ -605,8 +627,6 @@ import TranslateView from './components/TranslateView.svelte';
 				if (tab) tab.isEditing = true;
 				tabManager.setTabRawContent(activeId, content);
 			}
-
-			if (liveMode) invoke('watch_file', { path: filePath }).catch(console.error);
 
 			await tick();
 			if (filePath) saveRecentFile(filePath);
@@ -1789,7 +1809,7 @@ import TranslateView from './components/TranslateView.svelte';
 		tabManager.closeTab(tabId);
 		if (tabManager.tabs.length > 0) return;
 
-		if (liveMode) invoke('unwatch_file').catch(console.error);
+		invoke('set_watched_files', { paths: [] }).catch(console.error);
 		await destroyWindowAfterTabsClosed();
 	}
 
@@ -1807,12 +1827,15 @@ import TranslateView from './components/TranslateView.svelte';
 
 	async function toggleLiveMode() {
 		liveMode = !liveMode;
-		if (liveMode && currentFile) {
-			await invoke('watch_file', { path: currentFile });
-			if (tabManager.activeTabId) await loadMarkdown(currentFile);
-		} else {
-			await invoke('unwatch_file');
+		staleTabIds.clear();
+		if (!liveMode) return;
+		if (!currentFile) return;
+		for (const tab of tabManager.tabs) {
+			if (tab.id !== tabManager.activeTabId && tab.path && !tab.isDirty) {
+				staleTabIds.add(tab.id);
+			}
 		}
+		if (tabManager.activeTabId) await loadMarkdown(currentFile);
 	}
 
 	async function saveImageAs(src: string) {
@@ -2513,17 +2536,36 @@ import TranslateView from './components/TranslateView.svelte';
 				}),
 			);
 			unlisteners.push(
-				await listen('file-changed', () => {
-					if (!liveMode || !currentFile) return;
-					// Skip events caused by our own auto-save / save invocations,
-					// otherwise the reload would clobber any keystrokes that landed
-					// between fs::write and this listener firing.
-					const until = selfWriteUntilByPath.get(currentFile);
-					if (until !== undefined) {
-						if (Date.now() < until) return;
-						selfWriteUntilByPath.delete(currentFile);
-					}
-					loadMarkdown(currentFile);
+				await listen('file-changed', (event) => {
+					if (!liveMode) return;
+					const payload = event.payload as unknown;
+					const changedPath = typeof payload === 'string' && payload ? payload : currentFile;
+					if (!changedPath) return;
+					const existingTimer = pendingFileChangeTimers.get(changedPath);
+					if (existingTimer) clearTimeout(existingTimer);
+					pendingFileChangeTimers.set(
+						changedPath,
+						setTimeout(() => {
+							pendingFileChangeTimers.delete(changedPath);
+							if (!liveMode) return;
+							// Skip events caused by our own auto-save / save invocations,
+							// otherwise the reload would clobber any keystrokes that landed
+							// between fs::write and this listener firing.
+							const until = selfWriteUntilByPath.get(changedPath);
+							if (until !== undefined) {
+								if (Date.now() < until) return;
+								selfWriteUntilByPath.delete(changedPath);
+							}
+							const tab = tabManager.tabs.find((t) => t.path === changedPath);
+							if (!tab) return;
+							if (tab.id === tabManager.activeTabId) {
+								if (tab.isDirty) return;
+								loadMarkdown(tab.path, { preserveEditState: true, skipTabManagement: true });
+							} else {
+								staleTabIds.add(tab.id);
+							}
+						}, 120),
+					);
 				}),
 			);
 
@@ -2800,6 +2842,8 @@ import TranslateView from './components/TranslateView.svelte';
 
 		return () => {
 			unlisteners.forEach((u) => u());
+			pendingFileChangeTimers.forEach((timer) => clearTimeout(timer));
+			pendingFileChangeTimers.clear();
 			clearTimeout(anchorRestoreTimer);
 			markdownBodyObserver?.disconnect();
 		};

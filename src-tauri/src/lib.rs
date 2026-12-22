@@ -2,10 +2,11 @@ use comrak::{markdown_to_html, ComrakExtensionOptions, ComrakOptions};
 use notify::{Config, RecommendedWatcher, RecursiveMode, Watcher};
 use regex::{Captures, Regex};
 use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -132,10 +133,24 @@ mod tests {
             "data:image/png;base64,TWFya3BhZA==",
         );
     }
+
+    #[test]
+    fn watched_file_keys_normalize_separators_and_verbatim_prefix() {
+        assert_eq!(
+            path_key(Path::new(r"\\?\C:\Docs\Note.md")),
+            path_key(Path::new(r"C:\Docs\Note.md"))
+        );
+        if cfg!(windows) {
+            assert_eq!(
+                path_key(Path::new(r"C:\Docs\Note.md")),
+                path_key(Path::new(r"c:/docs/note.md"))
+            );
+        }
+    }
 }
 
 struct WatcherState {
-    watcher: Mutex<Option<RecommendedWatcher>>,
+    watchers: Mutex<HashMap<PathBuf, RecommendedWatcher>>,
 }
 
 mod setup;
@@ -398,42 +413,88 @@ fn rename_file(old_path: String, new_path: String) -> Result<(), String> {
     fs::rename(old_path, new_path).map_err(|e| e.to_string())
 }
 
-#[tauri::command]
-fn watch_file(
-    handle: AppHandle,
-    state: State<'_, WatcherState>,
-    path: String,
-) -> Result<(), String> {
-    let mut watcher_lock = state.watcher.lock().unwrap();
-
-    *watcher_lock = None;
-
-    let path_to_watch = path.clone();
-    let app_handle = handle.clone();
-
-    let mut watcher = RecommendedWatcher::new(
-        move |res: Result<notify::Event, notify::Error>| {
-            if let Ok(_) = res {
-                let _ = app_handle.emit("file-changed", ());
-            }
-        },
-        Config::default(),
-    )
-    .map_err(|e| e.to_string())?;
-
-    watcher
-        .watch(Path::new(&path_to_watch), RecursiveMode::NonRecursive)
-        .map_err(|e| e.to_string())?;
-
-    *watcher_lock = Some(watcher);
-
-    Ok(())
+fn path_key(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    let normalized = stripped.replace('\\', "/");
+    if cfg!(windows) {
+        normalized.to_lowercase()
+    } else {
+        normalized
+    }
 }
 
 #[tauri::command]
-fn unwatch_file(state: State<'_, WatcherState>) -> Result<(), String> {
-    let mut watcher_lock = state.watcher.lock().unwrap();
-    *watcher_lock = None;
+fn set_watched_files(
+    handle: AppHandle,
+    state: State<'_, WatcherState>,
+    paths: Vec<String>,
+) -> Result<(), String> {
+    let mut keys_by_dir: HashMap<PathBuf, HashSet<String>> = HashMap::new();
+    let mut display_by_key: HashMap<String, String> = HashMap::new();
+
+    for path in paths {
+        if path.is_empty() {
+            continue;
+        }
+        let path_buf = PathBuf::from(&path);
+        let key = path_key(&path_buf);
+        if display_by_key.contains_key(&key) {
+            continue;
+        }
+        let dir = path_buf
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        keys_by_dir.entry(dir).or_default().insert(key.clone());
+        display_by_key.insert(key, path);
+    }
+
+    let mut next_watchers: HashMap<PathBuf, RecommendedWatcher> = HashMap::new();
+
+    for (dir, keys) in keys_by_dir {
+        let watched_keys = Arc::new(Mutex::new(keys));
+        let watched_keys_for_cb = Arc::clone(&watched_keys);
+        let display_for_cb = display_by_key.clone();
+        let app_handle = handle.clone();
+
+        let watcher = RecommendedWatcher::new(
+            move |res: Result<notify::Event, notify::Error>| {
+                let Ok(event) = res else {
+                    return;
+                };
+                if !matches!(
+                    event.kind,
+                    notify::EventKind::Create(_)
+                        | notify::EventKind::Modify(_)
+                        | notify::EventKind::Remove(_)
+                ) {
+                    return;
+                }
+                let keys = watched_keys_for_cb.lock().unwrap();
+                for changed in &event.paths {
+                    let key = path_key(changed);
+                    if !keys.contains(&key) {
+                        continue;
+                    }
+                    if let Some(original) = display_for_cb.get(&key) {
+                        let _ = app_handle.emit("file-changed", original.clone());
+                    }
+                }
+            },
+            Config::default(),
+        );
+
+        let Ok(mut watcher) = watcher else {
+            continue;
+        };
+        if watcher.watch(&dir, RecursiveMode::NonRecursive).is_ok() {
+            next_watchers.insert(dir, watcher);
+        }
+    }
+
+    *state.watchers.lock().unwrap() = next_watchers;
     Ok(())
 }
 
@@ -921,7 +982,7 @@ pub fn run() {
             startup_file: Mutex::new(None),
         })
         .manage(WatcherState {
-            watcher: Mutex::new(None),
+            watchers: Mutex::new(HashMap::new()),
         })
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -1182,8 +1243,7 @@ pub fn run() {
             is_win11,
             open_file_folder,
             rename_file,
-            watch_file,
-            unwatch_file,
+            set_watched_files,
             show_window,
             save_theme,
             get_system_fonts,

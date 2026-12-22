@@ -24,6 +24,15 @@ test('preview-level open shortcut handles Ctrl/Cmd+O outside Monaco without doub
 	assert.match(markdownViewer, /cmdOrCtrl[\s\S]*key === 'o'[\s\S]*selectFile\(\)/);
 });
 
+test('auto-reload watches every open tab and refreshes stale tabs when switching back', () => {
+	assert.match(markdownViewer, /invoke\('set_watched_files', \{ paths \}\)/);
+	assert.match(markdownViewer, /staleTabIds\.add\(tab\.id\)/);
+	assert.match(markdownViewer, /staleTabIds\.has\(activeId\)/);
+	assert.match(markdownViewer, /listen\('file-changed', \(event\) => \{/);
+	assert.match(tauriLib, /fn set_watched_files\(/);
+	assert.match(tauriLib, /app_handle\.emit\("file-changed", original\.clone\(\)\)/);
+});
+
 test('editor toolbar delegates to Monaco actions and exposes expected Markdown commands', () => {
 	assert.match(markdownViewer, /import EditorToolbar from '\.\/components\/EditorToolbar\.svelte'/);
 	assert.match(markdownViewer, /<EditorToolbar[\s\S]*onaction=\{\(actionId\) => editorPane\?\.runEditorAction\(actionId\)\}/);
