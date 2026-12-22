@@ -46,7 +46,7 @@ All Tauri commands are defined in `src-tauri/src/lib.rs`. Key patterns:
 - **File I/O**: All reads/writes go through Rust. The `atomic_write` function writes to a temp file, fsyncs, then renames atomically to prevent corruption.
 - **Markdown rendering**: `comrak` crate with extensions (strikethrough, tables, autolink, task lists, footnotes, description lists, header IDs, sourcepos). Custom pre-processing for wikilinks (`[[#id|alias]]`, `==highlight==`, `^[inline footnote]`, `^block-id`, `![[embed]]`).
 - **Clipboard**: `arboard` crate — text and image (PNG-encoded, macOS Retina scaling optional).
-- **File watching**: `notify` crate. `watch_file` emits `file-changed` event; `unwatch_file` clears the watcher.
+- **File watching**: `notify` crate. `set_watched_files` watches the parent directories of every open tab file and emits `file-changed` with the changed file path. Auto-Reload mode refreshes the active tab or marks inactive tabs stale so they reload from disk when switched back.
 - **Theme fetching**: Downloads VS Code themes from VSIX packages (gallery API → ZIP → extract JSON → save to app config dir).
 - **Single-instance**: `tauri_plugin_single_instance` — second launch emits `file-path` event to the existing window.
 - **OS detection**: `is_win11` (reads Windows registry), `get_os_type` (compile-time `cfg`), `get_system_fonts` (font-kit).
